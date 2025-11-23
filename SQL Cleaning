@@ -1,0 +1,359 @@
+/*
+A few comments/observations looking at the data:
+- Places that haven't been inspected yet(inspection year is 1900) shouldn't be in the analysis
+- We have the coordinates for each of these restaurants and their boroughs so we could do some map charts to see if there's any "problem" areas
+- Each restaurant can have multiple/repeat inspections and we have the dates for these so we could analyze how certain areas improve/degrade over time
+- The "violation description" has been typed in manually by the inspector and is not standardized. However the "violation code" is and that's what we'll probably use to figure out the most common issues
+- The cuisine type is another relevant variable for us. We could check for correlation against violations. Perhaps some cuisines are more or less likely to have code violations
+*/
+
+-- Let's start with the places that have never been inspected
+-- First let's make a copy since this has about 289k rows so that shouldn't be a problem
+
+use restaurant_health_inspection;
+select * into inspect_1 from inspect 
+
+-- "inspect" being the table created from that csv file and "restaurant_health_inspection" being the name of the database
+
+update inspect_1 
+set inspection_date=cast(inspection_date as date),
+	grade_date=cast(grade_date as date),
+	record_date=cast(record_date as date);
+delete from inspect_1
+where year(inspection_date)=1900;
+
+-- Next we want to look at the grades and this seems to be a complicated one
+-- https://a816-health.nyc.gov/ABCEatsRestaurants/#!/faq
+-- That is the government's website explaining how they do the grading in NYC
+-- Based on scores(which we have) then A should be 0-13, B should be 14-27 and C should be 28 or more.
+
+select sum(case when grade ='A' and score >13 then 1 else 0 end) as A,
+		sum(case when grade ='B' and (score<14 or score>27) then 1 else 0 end) as B,
+		 sum(case when grade ='C' and score<28 then 1 else 0 end) as C from inspect_1;
+ 
+ -- We get 17,150,417 out of 287k rows so these are surely mistakes that we will fix later
+
+ select count(*) from inspect_1 where grade is null;
+ 
+ -- There are 144k rows where the grade is null and we can't just ignore this
+ 
+ select count(*) from inspect_1 where grade in ('N','P','Z');
+ 
+ -- There are about 15k rows with grades 'N','P' or 'Z' so let's starts with those and think about the nulls after
+ -- Out of 289k rows this isn't much and if we wanted to see how the 'A','B','C' grades were distributed in NYC we would disregard the 'N','P','Z' anyways
+ 
+ delete from inspect_1
+ where grade='N' or grade='P' or grade='Z';
+ 
+ -- Now ideally for the nulls I would ask the source for exactly how this data was put together
+ -- The government's website says this data was combined from many different "administrative data systems"
+ -- We will then populate the grades when we have the scores based off the government's guideline
+ -- The grade date we will assume is the same as the inspection_date because when googling it apparently the inspector never leaves without having added up the violations into a grade
+
+ update inspect_1
+ set grade=
+ case when score<14 then 'A'
+		when (score>13 and score<28) then 'B'
+		 when score>27 then 'C' 
+			else null end;
+
+-- With this we have also fixed the 17,150,417 mistakes 
+-- Now I would look for when both the score and grade were missing because I can't use that data for the visualizations later
+
+select * from inspect_1 where grade is null and score is null;
+
+-- 12k rows is substantial but on the government's website it states that only sanitary violations get graded and what's not graded are other less serious types of violations such as not displaying the Health Department-issued permit
+-- Deleting them for now but ideally I would ask whoever ordered the report if they wanted the analysis to include non-sanitary violations
+
+delete from inspect_1
+where grade is null and score is null;
+
+-- Just to check my hypothesis about grades being issued on the day of the inspection:
+
+select * from inspect_1
+where grade_date is not null and grade_date<>inspection_date;
+
+-- 0 rows returned so I think I'm correct. Back to populating the missing grade_date fields
+
+update inspect_1
+set grade_date=inspection_date
+where grade_date is null;
+
+-- Next to look at the different types of sanitary violations.
+
+select distinct(violation_description) from inspect_1
+order by violation_description;
+
+-- 149 rows and it seems most are just repeats worded slightly different. These are most likely each individual inspector's comments and not the official description associated with the violation code
+
+select count(distinct violation_code) from inspect_1;
+
+-- There are 72 codes(one being a NULL) 
+-- https://www.nyc.gov/assets/doh/downloads/pdf/about/healthcode/health-code-chapter23.pdf
+-- I could find each of these violations on the government's website so we can double check
+-- For our analysis we don't need an in-depth description of each violation.
+-- We mostly care about the category it belongs to such as "Time and Temperature Control" or "Food Worker Hygiene"
+-- The handbook above has them nicely categorized for us so I'll now overwrite the descriptioncolumn and copy from the handbook
+
+select distinct(violation_code),violation_description from inspect_1
+order by violation_code;
+
+-- Just to look at the codes we have in this database
+
+update dbo.inspect_1
+set violation_description=
+( case
+
+-- This is the 'Time and Temperature Control for Safety (TCS) Food Temperature' Section category
+
+	when violation_code='02A' then 'Food not cooked to required minimum internal temperature'
+	when violation_code='02B' then 'Hot TCS food item not held at or above 140º F'
+	when violation_code='02C' then 'Hot TCS food item that has been cooked and cooled is being held for service without first
+being reheated to 165º F or above for 15 seconds within 2 hours'
+	when violation_code='02D' then 'Precooked TCS food in hermetically sealed and intact packages from commercial food
+processing and non-retail processing establishments not heated to 140º F within 2 hours'
+	when violation_code='02E' then 'Whole frozen poultry or poultry breasts, other than a single portion, cooked frozen or
+partially thawed'
+	when violation_code='02F' then 'Meat, fish, poultry, eggs or molluscan shellfish served or offered raw or undercooked
+without written consumer advisory'
+	when violation_code='02G' then 'Cold TCS food item held above 41ºF; smoked or processed fish held above 38° F; intact
+raw eggs held above 45° F; or reduced oxygen packaged (ROP) TCS foods held above
+required temperatures except during active necessary preparation'
+	when violation_code='02H' then 'After cooking or removal from hot holding, TCS food not cooled by an approved method
+whereby the internal product temperature is reduced from 140º F to 70º F or less within 2
+hours, and from 70º F to 41º F or less within 4 additional hours'
+	when violation_code='02I' then 'TCS food removed from cold holding or prepared from or combined with ingredients at
+room temperature not cooled by an approved method to 41º F or below within 4
+additional hours'
+	when violation_code='02J' then 'ROP TCS foods not cooled by an approved method as specified in approved HACCP
+plan'
+
+-- This is the "Food Source" category
+
+	when violation_code='03A' then 'Food from unapproved or unknown source or home canned or home prepared. Live
+animal slaughtered in establishment. ROP fish not frozen before processing; or ROP
+foods prepared on premises sold or distributed to another business entity or offered
+packaged directly to consumers'
+	when violation_code='03B' then 'Shellfish not from approved source, not or improperly tagged/labeled; tags not retained
+for 90 days'
+	when violation_code='03C' then 'Unclean or cracked whole eggs or unpasteurized liquid, frozen or powdered eggs kept or
+used'
+	when violation_code='03D' then 'Food packages, canned food, hermetically sealed containers swollen, leaking or rusted,
+or otherwise damaged, without “Do Not Use” label and not segregated from other
+consumable food items'
+	when violation_code='03E' then 'No or inadequate potable water supply. Water or ice not potable or from unapproved
+source. Bottled water not NY
+State certified. Cross connection in potable water supply
+system'
+	when violation_code='03F' then 'Unpasteurized milk or milk product (except certain aged cheese) served'
+	when violation_code='03G' then 'Raw fruit or vegetables not properly washed prior to cutting or serving'
+	when violation_code='03I' then 'Unpasteurized juice packaged and sealed on premises not labeled or label incomplete;
+no warning statement'
+
+-- This is the "Food Protection" category
+
+	when violation_code='04A' then 'Food Protection Certificate (FPC) not held by manager or supervisor of food operations'
+	when violation_code='04B' then 'Food worker spits; prepares food or touches utensil when ill with a disease transmissible
+by food or has exposed infected cut or burn on hand'
+	when violation_code='04C' then 'Food worker does not use utensil or other barrier to eliminate bare hand contact with food
+that will not receive adequate additional heat treatment'
+	when violation_code='04D' then 'Food worker does not wash hands thoroughly after using the toilet, coughing, sneezing,
+smoking, eating, preparing raw foods or otherwise contaminating hands or does not
+change gloves when gloves are contaminated'
+	when violation_code='04E' then 'Toxic chemicals or pesticides improperly labeled, stored or used such that food
+contamination may occur'
+	when violation_code='04F' then 'Food preparation area, food storage area, or other area used by employees or patrons,
+contaminated by sewage or liquid waste'
+	when violation_code='04G' then 'Unprotected TCS food re-served'
+	when violation_code='04H' then 'Raw, cooked or prepared food is adulterated, contaminated, cross-contaminated, or not
+discarded in accordance with HACCP plan'
+	when violation_code='04I' then 'Unprotected non-TCS food re-served'
+	when violation_code='04J' then 'Properly calibrated thermometer or thermocouple not provided or not readily accessible
+in food preparation and hot/cold holding areas to measure temperatures of TCS foods
+during cooking, cooling, reheating, and holding'
+	when violation_code='04K' then 'Evidence of rats or live rats in establishment’s food or non-food areas'
+	when violation_code='04L' then 'Evidence of mice or live mice in establishment’s food or non-food areas'
+	when violation_code='04M' then 'Live roaches in establishment’s food or non-food areas'
+	when violation_code='04N' then 'Filth flies or food/refuse/sewage associated (FRSA) flies or other nuisance pests in
+establishment’s food and/or non-food areas. FRSA flies include house flies, blow flies,
+bottle flies, flesh flies, drain flies, Phorid flies and fruit flies'
+	when violation_code='04O' then 'Live animals other than fish in tank or service animal in establishment’s food or non-food
+areas'
+	when violation_code='04P' then 'Food containing a prohibited substance held, kept, offered, prepared, processed,
+packaged, or served'
+
+-- This is the "Facility Design and Construction" category
+
+	when violation_code='05A' then 'Sewage disposal system not provided, improper, inadequate or unapproved'
+	when violation_code='05B' then 'Harmful, noxious gas or vapor detected. Carbon monoxide (CO) level at or exceeding
+nine (9) ppm'
+	when violation_code='05C' then 'Food contact surface, refillable, reusable containers, or equipment improperly
+constructed placed or maintained. Unacceptable material used. Culinary sink or other
+acceptable method not provided for washing food'
+	when violation_code='05D' then 'No hand wash facility in or adjacent to toilet rooms or within 25 feet of food preparation or
+service or ware washing area; or hand wash facility not accessible, obstructed or used for
+non-hand washing purposes. No hot and cold running water or water at inadequate
+pressure. No soap or acceptable hand-drying device'
+	when violation_code='05E' then 'Toilet facility not provided for employees or for patrons when required. Shared patronemployee toilet accessed through kitchen, food prep or storage area or utensil washing
+area'
+	when violation_code='05F' then 'Inadequate or no refrigerated or hot holding equipment to maintain TCS foods at required
+temperatures. Outdoor refrigerator not locked, secured'
+	when violation_code='05G' then 'Separate, enclosed, properly equipped and sized cleaning and service area not provided
+in mobile food commissary; street, sidewalk used for cleaning units'
+	when violation_code='05H' then 'No facilities available to wash, rinse, and sanitize dishware, glassware, utensils,
+equipment or refillable returnable containers. No approved written standard operating
+procedure for avoiding contamination by refillable returnable containers'
+	when violation_code='05I' then 'Refrigeration used to implement HACCP plan for ROP foods not equipped with an
+electronic system that continuously monitors time and temperature'
+
+-- This is the "Food Worker Hygiene and Other Food Protection" category
+	
+	when violation_code='06A' then 'Personal cleanliness inadequate. Outer garment soiled with possible contaminant.
+Effective hair restraint not worn when required. Jewelry worn on hands or arms: fingernail
+polish worn; or fingernails not kept clean and trimmed'
+	when violation_code='06B' then 'Tobacco or e-cigarette use, eating, or drinking from open container in food preparation or other area where food, equipment or utensils may be exposed to contamination'
+	when violation_code='06C' then 'Food, supplies, or equipment not protected from potential source of contamination during
+storage, preparation, transportation, display, service or from customer’s refillable,
+reusable container'
+	when violation_code='06D' then 'Food contact surface not properly washed, rinsed and sanitized after any activity where
+contamination may have occurred'
+	when violation_code='06E' then 'Sanitized equipment or utensil, including in-use food dispensing utensil, improperly used
+or stored'
+	when violation_code='06F' then 'Wiping cloths soiled or not stored in sanitizing solution; inadequately sanitized'
+	when violation_code='06G' then 'HACCP plan not approved or approved HACCP plan not maintained on premises'
+	when violation_code='06H' then 'Records and logs not maintained to show that approved HACCP plan has been properly
+implemented'
+	when violation_code='06I' then 'ROP TCS food not labeled in accordance with approved HACCP plan'
+	when violation_code='06J' then 'Refillable, reusable beverage container filled with TCS foods'
+
+-- This is the "Other Criticals" category which seems to only mean that the inspection officer was being obstructed(???)
+	
+	when violation_code='07A' then 'Duties of an officer of the Department interfered with or obstructed'
+
+-- This is the "Garbage, Waste Disposal and Pest Management" category
+
+	when violation_code='08A' then 'Harborage or conditions conducive to attracting pests to the premises and/or allowing
+pests to exist when pests or signs of pests are present'
+	when violation_code='08B' then 'Garbage receptacles not pest or water resistant, or covered with tight-fitting lids, except
+while in active use. Garbage receptacles and covers not cleaned after emptying and prior
+to reuse'
+	when violation_code='08C' then 'Pesticide use not in accordance with label or applicable laws. Pesticides, other toxic
+chemicals improperly used/stored. Unprotected, unlocked bait station used'
+
+-- This is the "Food Protection" category
+
+	when violation_code='09A' then 'Cans of food with dented body damage not segregated from other cans for return to
+distributor'
+	when violation_code='09B' then 'Thawing procedures improper'
+	when violation_code='09C' then 'Food contact surface chipped, cracked, worn, or in a condition where it cannot be
+properly maintained or cleaned'
+	when violation_code='09D' then 'Food service operation occurring in room or area used as living or sleeping quarters'
+	when violation_code='09E' then '“Wash hands” sign not posted at hand wash facility'
+
+-- This is the "Facility Maintenance" category
+
+	when violation_code='10A' then 'Toilet facility not maintained or provided with toilet paper, waste receptacle or self-closing
+door'
+	when violation_code='10B' then 'Back-siphonage or back-flow prevention device not provided where required; equipment
+or floor not properly drained; sewage disposal system in disrepair or not functioning
+properly. Condensation or liquid waste improperly disposed of'
+	when violation_code='10C' then 'Lighting inadequate; permanent lighting not provided in food preparation areas, ware
+washing areas, and storage areas'
+	when violation_code='10D' then 'Mechanical or natural ventilation system not provided, improperly installed, in disrepair
+and/or fails to prevent excessive build-up of grease, heat, steam condensation vapors,
+odors, smoke, and fumes'
+	when violation_code='10E' then 'Accurate thermometer not provided or properly located in refrigerated or hot holding
+equipment'
+	when violation_code='10F' then 'Non-food contact surface or equipment improperly maintained or made of unacceptable
+material, or not kept clean, or not properly sealed, raised, spaced or movable to allow
+accessibility for cleaning on all sides, above and underneath equipment or other
+structures'
+	when violation_code='10G' then 'Proper sanitization not used or provided for ware washing operation. No test kit'
+	when violation_code='10H' then 'Single service item reused, not protected from contamination when transported, stored, or
+dispensed; not used when required'
+else 'not relevant' end)
+
+-- Going back to the codes that we have in our database, we're missing a few and they are:
+-- "18-11" - "Food Protection Certificate not available for inspection
+-- "22G" - "Sale or use of certain expanded polystyrene items restricted"
+-- "28-05" - "Food adulterated or misbranded. Adulterated or misbranded food possessed, being manufactured, produced, packed, sold, offered for sale, delivered or given away"
+-- "28-06" - "Contract with a pest management professional not in place.  Record of extermination activities not kept on premises."
+-- "28-07" - "Unapproved outdoor, street or sidewalk cooking."
+-- Leaving them like this for now
+
+select * from inspect_1
+where violation_description='not relevant'
+or violation_code is null;
+
+-- This returns 3635 rows that we can safely delete now
+
+delete from inspect_1
+where violation_code is null or violation_description='not relevant';
+
+-- Now I want to add a new column representing the broad category these violations belong to
+
+alter table inspect_1 
+add violation_category nvarchar(max);
+
+update inspect_1
+set violation_category = 
+(case when substring(violation_code,1,2)='02' then 'Time and Temperature Control for Safety (TCS) Food Temperature'
+	when substring(violation_code,1,2)='03' then 'Food Source'
+	when substring(violation_code,1,2)='04' then 'Food Protection'
+	when substring(violation_code,1,2)='05' then 'Facility Design and Construction'
+	when substring(violation_code,1,2)='06' then 'Food Worker Hygiene and Other Food Protection'
+	when substring(violation_code,1,2)='07' then 'Other Criticals'
+	when substring(violation_code,1,2)='08' then 'Garbage, Waste Disposal and Pest Management'
+	when substring(violation_code,1,2)='09' then 'Food Protection'
+	when substring(violation_code,1,2)='10' then 'Facility Maintenance'
+else null end)
+
+-- So far so good let's now try to categorize the food types. 
+
+alter table inspect_1
+add cuisine_category nvarchar(100);
+update inspect_1
+set cuisine_category=
+(case when cuisine_description in ('Armenian', 'Basque', 'Czech', 'Eastern European', 'English', 'French', 'German', 'Greek', 'Irish', 'Italian',
+               'Mediterranean', 'New French', 'Polish', 'Portuguese', 'Russian', 'Scandinavian', 'Spanish', 'Continental', 'Haute Cuisine',
+               'Turkish', 'Pizza', 'Tapas', 'Australian') then 'European'
+
+-- Not quite sure what type of quisine "Australian" is, google says mostly european inspired with some asian, I've added it to the "European" category for now
+
+			when cuisine_description in('African', 'Ethiopian', 'Egyptian', 'Moroccan') 
+				then 'African'
+			when cuisine_description in('Caribbean', 'Latin American', 'Mexican', 'Peruvian', 'Brazilian', 'Chilean', 'Tex-Mex', 'Chimichurri')
+				then 'Latin/Carribean'
+			when cuisine_description in ('Afghan', 'Asian/Asian Fusion', 'Bangladeshi', 'Chinese', 'Chinese/Cuban', 'Chinese/Japanese', 'Filipino', 'Fusion',
+               'Indian', 'Indonesian', 'Iranian', 'Japanese', 'Korean', 'Pakistani', 'Southeast Asian', 'Thai')
+			    then 'Asian'
+			when cuisine_description in ('American', 'New American', 'Soul Food', 'Steakhouse', 'Barbecue', 'Cajun', 'Creole', 'Creole/Cajun', 'Californian', 
+               'Hamburgers', 'Hotdogs', 'Hotdogs/Pretzels', 'Chicken', 'Southwestern', 'Bagels/Pretzels', 'Hawaiian')
+				then 'American'
+			when cuisine_description in ('Lebanese', 'Middle Eastern', 'Jewish/Kosher')
+				then 'Middle Eastern'
+			when cuisine_description in ('Bakery Products/Desserts','Donuts','Frozen Desserts','Pancakes/Waffles','Nuts/Confectionary')
+				then 'Desserts'
+			when cuisine_description in ('Bottled Beverages','Beverages','Coffee/Tea','Juice','Smoothies','Juice, Smoothies, Fruit Salads')
+				then 'Drinks/Smoothies'
+else 'Other' end);
+select count(cuisine_category) from inspect_1
+where cuisine_category = 'Other';
+
+-- We see that we have 12602 "Other" entries out of 253974 remaining entries so I am content with this categorization.
+-- Would like to ask these restaurants to clarify what they serve on the next inspection to update the database later
+
+-- Next we clean up the latitude/longitude column
+
+select count(*) from inspect_1
+where latitude is null or longitude is null;
+
+-- 326 entries. We could try to use the street/postcode to get this but it being 326 out of roughly 250k entries I'll just delete for now
+
+delete from inspect_1 where latitude is null or longitude is null;
+select count(*) from inspect_1
+where latitude ='0' or longitude = '0' or zipcode is null
+
+-- We also have 2544 entries without a zipcode or the latitude/longitude being "0" so we delete this too 
+
+delete from inspect_1 where latitude = '0' or longitude ='0' or zipcode is null;
