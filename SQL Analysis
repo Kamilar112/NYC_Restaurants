@@ -1,1 +1,77 @@
+-- Here we will answer some question a manager or another team might have
 
+
+-- Count the total number of inspections by borough.
+
+select boro, count(*) from inspect_1
+group by boro
+order by boro asc;
+
+-- Bronx 23253
+-- Brooklyn 65987
+-- Manhattan 91603
+-- Queens 61224
+-- Staten Island 9037
+
+ 
+-- Calculate the distribution of grades (A, B, C, etc.) across NYC.
+
+create procedure recentgrade (@x date)
+as begin
+		with a(dba,boro,inspection_date,grade,visit_number) 
+				as (
+					select dba,boro,inspection_date,grade,
+					dense_rank() over(partition by dba order by inspection_date asc) as visit_number
+					from inspect_1
+					)
+			,b(dba,boro,inspection_date,grade,visit_number,next_place) 
+				as (
+					select *,lead(visit_number) over(order by dba,boro,inspection_date,grade)as next_place from a
+					where inspection_date<@x
+					)
+select dba,boro,inspection_date,grade from b
+where visit_number>next_place or next_place is null;
+ END
+ GO
+
+ exec recentgrade @x='2026-02-03';
+
+-- This is a stored procedured that takes a date and returns every restaurant's most recent grade up to that date
+-- It works with 2 CTEs a and b
+-- a ranks every reustaurant's inspection date 1,2,3,... and resets back to 1 for a new restaurant
+-- b creates a new column which copies the rank column from a but shifted ahead 1 position
+-- Then if the value in a is bigger than the value in b that means we're sitting on a row that has a restaurant's latest visit
+-- The variable x caps the query up to a certain date(for example a snapshot of every restaurant's final grade at the end of 2023)
+-- We call this procedure with x being the year 2026 and thus we get the latest grades, 17989 restaurants
+-- We export this to a csv and into Tableau and we'll visualize the grade distribution there
+-- We should be able to set a filter in Tableau with this and see the grade distributions change over time
+
+
+-- Identify the most common inspection types (Initial, Re-inspection, Pre-permit).
+
+select sum(case when inspection_type like '%Re-inspection%' then 1 else 0 end)  as re_inspection,
+		sum(case when inspection_type like '%Initial%' then 1 else 0 end)  as initial,
+		sum(case when inspection_type like 'Pre-permit%' then 1 else 0 end)  as pre_permit
+from inspect_1;
+
+-- Initial 182734
+-- Re-inspection 62657
+-- Pre-permit 47422
+
+
+-- Find the top 10 most frequent violations (e.g., “Evidence of mice,” “Improper food temperature”).
+
+-- The same as the previous query, we have everything contained within 8 categories from the data cleaning part
+
+select sum(case when violation_category like 'Garbage%' then 1 else 0 end)  as garbage,
+		sum(case when violation_category like 'Facility%' then 1 else 0 end)  as facility_design,
+		sum(case when violation_category like 'Time%' then 1 else 0 end)  as time,
+		sum(case when violation_category like 'Other%' then 1 else 0 end) as other,
+		sum(case when violation_category like 'Food Source%' then 1 else 0 end) as food_source,
+		sum(case when violation_category like 'Food Worker%' then 1 else 0 end) as food_worker,
+		sum(case when violation_category like 'Food Protection%' then 1 else 0 end)  as food_protection,
+		sum(case when violation_category like 'Facility Maintenance%' then 1 else 0 end) as facility_maintenance
+
+from inspect_1;
+
+-- 
