@@ -357,3 +357,8 @@ where latitude ='0' or longitude = '0' or zipcode is null
 -- We also have 2544 entries without a zipcode or the latitude/longitude being "0" so we delete this too 
 
 delete from inspect_1 where latitude = '0' or longitude ='0' or zipcode is null;
+
+-- This is what I will save as a CSV and load it into Tableau later
+
+select camis,dba,boro,zipcode,cuisine_description,inspection_date,critical_flag,score,grade,latitude,longitude,violation_category,cuisine_category
+from inspect_1;
